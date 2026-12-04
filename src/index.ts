@@ -171,10 +171,10 @@ async function getBreadcrumbs(db: D1Database, folderId: string | null): Promise<
     const crumbs: { id: string; name: string }[] = [];
     let currentId: string | null = folderId;
     while (currentId) {
-      const folder = await db
+      const folder: { id: string; name: string; parent_id: string | null } | null = await db
         .prepare("SELECT id, name, parent_id FROM folders WHERE id = ?")
         .bind(currentId)
-        .first<{ id: string; name: string; parent_id: string | null }>();
+        .first();
       if (!folder) break;
       crumbs.unshift({ id: folder.id, name: folder.name });
       currentId = folder.parent_id;
@@ -432,17 +432,15 @@ api.get('/documents/:id', async (c) => {
   const db = c.env.DB;
   const rawParam = c.req.param('id');
   
-  // Extract UUID if present in slug parameter (e.g. "creds-40a58d96-0904-4464-aeb4-1983bf306a5c")
-  const uuidMatch = rawParam.match(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/);
-  const docId = uuidMatch ? uuidMatch[0] : rawParam;
-
+  const uuidMatch = rawParam.match(/(?:^|-)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i);
+  const docId = uuidMatch ? uuidMatch[1].toLowerCase() : rawParam;
   let doc = await db.prepare("SELECT * FROM documents WHERE id = ?").bind(docId).first<any>();
-  if (!doc) {
-    // If not found by ID, match by file name or prefix (e.g. for "creds" or "aadhar")
-    const cleanPrefix = rawParam.replace(/-[0-9a-fA-F-]+$/, '').replace(/[^a-zA-Z0-9]/g, '');
-    if (cleanPrefix) {
-      doc = await db.prepare("SELECT * FROM documents WHERE name LIKE ? ORDER BY created_at DESC").bind(`%${cleanPrefix}%`).first<any>();
-    }
+
+  if (!doc && !uuidMatch && rawParam.trim()) {
+    const prefix = rawParam.trim().replace(/[!%_]/g, "!$&");
+    doc = await db.prepare(
+      "SELECT * FROM documents WHERE name LIKE ? ESCAPE '!' ORDER BY name = ? COLLATE NOCASE DESC, created_at DESC, id LIMIT 1"
+    ).bind(`${prefix}%`, rawParam.trim()).first<any>();
   }
 
   if (!doc) {
@@ -778,7 +776,7 @@ api.get('/documents/:id/download', async (c) => {
     `${isDownload ? 'attachment' : 'inline'}; filename="${safeAsciiName}"; filename*=UTF-8''${encodedName}`
   );
   headers.set('Content-Type', doc.mime_type || 'application/octet-stream');
-  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('Cache-Control', 'no-store');
   
   let finalBody: ArrayBuffer | ReadableStream = object.body;
   
@@ -824,6 +822,7 @@ api.post('/documents/:id/share', async (c) => {
 
 // View Public Shared Document file (bypasses app login)
 api.get('/public/documents/:id', async (c) => {
+  c.header('Cache-Control', 'no-store');
   const db = c.env.DB;
   const bucket = c.env.BUCKET;
   const id = c.req.param('id');
@@ -877,7 +876,7 @@ api.get('/public/documents/:id', async (c) => {
     `${isDownload ? 'attachment' : 'inline'}; filename="${safeAsciiName}"; filename*=UTF-8''${encodedName}`
   );
   headers.set('Content-Type', doc.mime_type || 'application/octet-stream');
-  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('Cache-Control', 'no-store');
   
   let finalBody: ArrayBuffer | ReadableStream = object.body;
   
